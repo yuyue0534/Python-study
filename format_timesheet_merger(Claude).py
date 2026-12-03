@@ -4,13 +4,12 @@ Timesheet Merger
 从多个源文件（员工姓名.xlsx）提取考勤数据，
 统一汇总输出为单一 output_YYYYMMDD_HHMM.xlsx。
 
-输出固定 12 列：
+输出固定 8 列：
   Date | Role/Type | Task Nature | Module | Hours | Ref ID | Staff ID | Name
-  | Function | Workstream | Subteam | Sub-Subteam（后 4 列来自 teaminfoList.txt）
 
 使用方法：
-  python timesheet_merger.py
-  python timesheet_merger.py --src ./源文件目录 --out ./输出目录
+  python format_timesheet_merger.py
+  python format_timesheet_merger.py --src ./源文件目录 --out ./输出目录
 
 Sheet 选取规则：
   1. 优先使用 wb.active（默认打开页）
@@ -26,17 +25,9 @@ import warnings
 from datetime import datetime, date, timedelta
 from pathlib import Path
 
-import csv
-import io
-import pandas as pd
-
 import openpyxl
 from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
-
-red_fill = PatternFill("solid", fgColor="FF4C4C")
-thick_side = Side(style="thin")
-thick_bottom = Border(bottom=thick_side)
 
 warnings.filterwarnings("ignore", category=UserWarning)
 
@@ -46,13 +37,15 @@ warnings.filterwarnings("ignore", category=UserWarning)
 # ─────────────────────────────────────────────
 DEFAULT_SRC_DIR = "./2026Nov2"
 DEFAULT_OUT_DIR = "./output"
-# 花名册文件：与脚本位于同一目录，tab 分隔，含标题行（A~L 列）
-STAFF_FILE = Path(__file__).resolve().parent / "teaminfoList.txt"
 
 # 输出固定列定义（顺序即为输出顺序）
-# OUTPUT_COLS = ["Date", "Role/Type", "Task Nature", "Module", "Hours", "Ref ID", "Staff ID", "Name"]
+OUTPUT_COLS = ["Date", "Role/Type", "Task Nature", "Module", "Hours", "Ref ID", "Staff ID", "Name"]
+# 与 OUTPUT_COLS 一一对应的列宽
+OUTPUT_COL_WIDTHS = [14, 32, 24, 24, 8, 14, 14, 24]
+
 # 示例人员工号：对应 sheet 整页跳过，不提取工时
 EXCLUDED_STAFF_IDS = {"XCS01818"}
+
 # 仅保留 Date 在此范围内的明细，包含开始和结束日期
 FILTER_START_DATE = "2026-11-09"
 FILTER_END_DATE = "2026-11-15"
@@ -64,19 +57,9 @@ FILTER_END_DATE = date.fromisoformat(FILTER_END_DATE).isoformat()
 if FILTER_START_DATE > FILTER_END_DATE:
     raise ValueError("日期过滤配置错误：开始日期不能晚于结束日期")
 
-# Staff 花名册列位置（0-indexed，A=0）
-STAFF_COL_POSITIONS = [0, 8, 9, 10, 11]          # A, I, J, K, L
-STAFF_COL_NAMES     = ["SID", "Function", "Workstream", "Subteam", "Sub-Subteam"]
-STAFF_ID_COL        = "SID"
-
-# 输出固定列定义（顺序即为输出顺序）
-OUTPUT_COLS = [
-    "Date", "Role/Type", "Task Nature", "Module", "Hours",
-    "Ref ID", "Staff ID", "Name", "Function", "Workstream", "Subteam", "Sub-Subteam"
-]
-
 # 全局 logger 占位，由 main() 调用 setup_logger() 后正式初始化
 logger: logging.Logger = logging.getLogger("timesheet")
+
 
 # ─────────────────────────────────────────────
 # 日志初始化（同时输出控制台 + log 文件）
@@ -86,7 +69,7 @@ def setup_logger(log_path: Path) -> logging.Logger:
     创建同时写控制台和文件的 logger。
     日志文件与输出文件同目录，文件名含时间戳。
     """
-    logger = logging.getLogger("timesheet")  # 由 main() 中 setup_logger() 初始化
+    logger = logging.getLogger("timesheet")
     logger.setLevel(logging.DEBUG)
     fmt = logging.Formatter("%(asctime)s  %(message)s", datefmt="%Y-%m-%d %H:%M:%S")
 
@@ -101,52 +84,6 @@ def setup_logger(log_path: Path) -> logging.Logger:
     logger.addHandler(fh)
 
     return logger
-
-# ─────────────────────────────────────────────
-# Staff 花名册：从同目录 teaminfoList.txt 读取
-# ─────────────────────────────────────────────
-def load_staff_from_file(path: Path = STAFF_FILE) -> dict:
-    try:
-        # 兼容 UTF-8（含 BOM）与 GBK 编码
-        try:
-            raw = path.read_text(encoding="utf-8-sig")
-        except UnicodeDecodeError:
-            raw = path.read_text(encoding="gbk")
-
-        df = pd.read_csv(
-            io.StringIO(raw),
-            sep="\t",
-            engine="python",
-            quoting=csv.QUOTE_NONE,
-            on_bad_lines="skip",
-            header=None,
-            dtype=str,
-        )
-
-        df = df.iloc[:, STAFF_COL_POSITIONS]
-        df.columns = STAFF_COL_NAMES
-        df.dropna(how="all", inplace=True)
-        df[STAFF_ID_COL] = df[STAFF_ID_COL].str.strip()
-        df = df[df[STAFF_ID_COL].notna() & (df[STAFF_ID_COL] != "") & (df[STAFF_ID_COL] != "SID")]
-
-        result = {}
-        for _, row in df.iterrows():
-            sid = row[STAFF_ID_COL]
-            info = {
-                "Function":    str(row.get("Function",    "") or "").strip() or "-",
-                "Workstream":  str(row.get("Workstream",  "") or "").strip() or "-",
-                "Subteam":     str(row.get("Subteam",     "") or "").strip() or "-",
-                "Sub-Subteam": str(row.get("Sub-Subteam", "") or "").strip() or "-",
-            }
-            result[sid] = info
-            result[sid.lstrip("0")] = info
-
-        logger.info(f"[花名册] 已从 {path} 加载 {len(result)} 条记录")
-        return result
-
-    except Exception as e:
-        logger.warning(f"[花名册] 读取 {path} 失败：{e}，相关列将全部填 '-'")
-        return {}
 
 
 # ─────────────────────────────────────────────
@@ -301,7 +238,7 @@ def parse_source(path: Path) -> list[dict]:
     Sheet 选取：
     1. 优先尝试 active sheet。
     2. active 无有效数据时，继续尝试 Timesheet。
-    3. 两者为同一工作表时，只读取一次。
+    3. 再尝试其余可见 sheet；同一工作表只读取一次。
     """
     wb = openpyxl.load_workbook(
         path,
@@ -315,6 +252,7 @@ def parse_source(path: Path) -> list[dict]:
         candidates = []
         seen_titles = set()
         active_ws = wb.active
+
         def add_candidate(ws):
             if ws.title not in seen_titles:
                 candidates.append(ws)
@@ -384,13 +322,13 @@ def parse_source(path: Path) -> list[dict]:
                     break
 
             # 示例人员所在页整页跳过，继续检查下一个候选 sheet
-            if staff_id.strip().upper() in EXCLUDED_STAFF_IDS:
+            if staff_id.upper() in EXCLUDED_STAFF_IDS:
                 logger.info(
                     f"  [排除示例页] {path.name} → sheet '{ws.title}'："
                     f"{staff_id} / {emp_name}，忽略该页全部工时"
                 )
                 continue
-            # 保留原规则：Staff ID / Name 至少找到一个即可
+            # Staff ID / Name 至少找到一个即可
             if not staff_id and not emp_name:
                 logger.warning(
                     f"  [候选无效] {path.name} → sheet '{ws.title}'："
@@ -402,7 +340,7 @@ def parse_source(path: Path) -> list[dict]:
             try:
                 rows = extract_sheet(ws, staff_id, emp_name)
             except (ValueError, IndexError) as e:
-                # 原 _find_header_row 在较短的只读工作表上，
+                # _find_header_row 在较短的只读工作表上，
                 # 访问超出实际行数的行时可能抛出 IndexError。
                 logger.warning(
                     f"  [候选无效] {path.name} → sheet '{ws.title}'："
@@ -431,62 +369,53 @@ def parse_source(path: Path) -> list[dict]:
     finally:
         wb.close()
 
+
 # ─────────────────────────────────────────────
 # Step 5：写入输出文件
 # ─────────────────────────────────────────────
-# 改后
-def write_output(records: list[dict], out_path: Path, staff_dict: dict):
+def write_output(records: list[dict], out_path: Path):
     """
-    创建干净的 xlsx，写入固定 8 列数据。
-    表头加粗 + 浅蓝底色，首行冻结，列宽固定。
+    创建干净的 xlsx，按 OUTPUT_COLS 写入固定列数据。
+    表头加粗 + 浅蓝底色，首行冻结，列宽固定，
+    相邻记录 Name 不同时画分组线。
     """
     wb = Workbook()
     ws = wb.active
     ws.title = "Timesheet"
+    ncols = len(OUTPUT_COLS)
 
+    # 表头
     header_font  = Font(bold=True)
     header_fill  = PatternFill("solid", fgColor="BDD7EE")
     header_align = Alignment(horizontal="center", vertical="center")
-
-    # 写表头
-    for col_idx, col_name in enumerate(OUTPUT_COLS, 1):
-        cell = ws.cell(row=1, column=col_idx, value=col_name)
+    ws.append(OUTPUT_COLS)
+    for cell in ws[1]:
         cell.font      = header_font
         cell.fill      = header_fill
         cell.alignment = header_align
 
-    # 写数据
-    # 改后
-    for row_idx, rec in enumerate(records, 2):
-        sid        = rec.get("Staff ID", "")
-        staff_info = staff_dict.get(sid, {})
-        ws.cell(row_idx,  1).value = rec["Date"]
-        ws.cell(row_idx,  2).value = rec["Role/Type"]
-        ws.cell(row_idx,  3).value = rec["Task Nature"]
-        ws.cell(row_idx,  4).value = rec["Module"]
-        ws.cell(row_idx,  5).value = rec["Hours"]
-        ws.cell(row_idx,  6).value = rec["Ref ID"]
-        ws.cell(row_idx,  7).value = rec["Staff ID"]
-        ws.cell(row_idx,  8).value = rec["Name"]
-        ws.cell(row_idx,  9).value = staff_info.get("Function",    "-")
-        ws.cell(row_idx, 10).value = staff_info.get("Workstream",  "-")
-        ws.cell(row_idx, 11).value = staff_info.get("Subteam",     "-")
-        ws.cell(row_idx, 12).value = staff_info.get("Sub-Subteam", "-")
+    # 数据
+    for rec in records:
+        ws.append([rec[col] for col in OUTPUT_COLS])
 
-    #顺序遍历，相邻行Name不同的时候，在上一行划线，末行补一条线
-    def _draw_thick_bottom(r: int):
-        for col_idx in range(1, len(OUTPUT_COLS) + 1):
-            ws.cell(r, col_idx).border = Border(bottom=thick_side)
-    prev_name = ws.cell(2, 8).value
-    for row_idx in range(3, len(records) +2):
-        cur_name = ws.cell(row_idx, 8).value
+    # 分组线：顺序遍历，相邻行 Name 不同时在上一行底部划线，末行补一条线
+    bottom_border = Border(bottom=Side(style="thin"))
+
+    def _draw_bottom(r: int):
+        for col_idx in range(1, ncols + 1):
+            ws.cell(r, col_idx).border = bottom_border
+
+    name_col = OUTPUT_COLS.index("Name") + 1
+    prev_name = ws.cell(2, name_col).value
+    for row_idx in range(3, len(records) + 2):
+        cur_name = ws.cell(row_idx, name_col).value
         if cur_name != prev_name:
-            _draw_thick_bottom(row_idx - 1)     #上一行是该组的末尾
+            _draw_bottom(row_idx - 1)       # 上一行是该组的末尾
             prev_name = cur_name
-    _draw_thick_bottom(len(records) + 1)        #最后一行补线
+    _draw_bottom(len(records) + 1)          # 最后一行补线
 
-    # 列宽，12 列全部设置
-    for col_idx, width in zip(range(1, 13), [14, 32, 24, 24, 8, 14, 14, 24, 16, 16, 16, 16]):
+    # 列宽
+    for col_idx, width in enumerate(OUTPUT_COL_WIDTHS, 1):
         ws.column_dimensions[ws.cell(1, col_idx).column_letter].width = width
 
     # 冻结首行
@@ -518,14 +447,11 @@ def main():
     log_path = out_dir / f"run_{timestamp}.log"
     logger = setup_logger(log_path)
     logger.info(f"{'=' * 50}")
-    logger.info(f"Timesheet Merger 启动")
+    logger.info("Timesheet Merger 启动")
     logger.info(f"源文件目录：{src_dir}")
     logger.info(f"输出目录：{out_dir}")
     logger.info(f"日志文件：{log_path}")
     logger.info(f"{'=' * 50}")
-
-    # 加载花名册（同目录 teaminfoList.txt）
-    staff_dict = load_staff_from_file()
 
     # Step 1：扫描
     files = discover_files(src_dir)
@@ -533,11 +459,11 @@ def main():
     # Step 2-4：逐文件解析，同时记录异常文件
     all_records: list[dict] = []
     all_staff:   dict[tuple, None] = {}
-    skipped:     list[str] = []   # 0行或异常的文件
+    skipped:     list[str] = []   # 无有效数据的文件
     errored:     list[str] = []   # 抛出异常的文件
 
     for idx, path in enumerate(files, 1):
-        logger.info(f"")
+        logger.info("")
         logger.info(f"[{idx}/{len(files)}] 处理：{path.name}")
         try:
             rows = parse_source(path)
@@ -552,17 +478,16 @@ def main():
             errored.append(path.name)
 
     # Step 5：写入
-    logger.info(f"")
+    logger.info("")
     if all_records:
         out_path = out_dir / f"output_{timestamp}.xlsx"
-        # 改后
-        write_output(all_records, out_path, staff_dict)
+        write_output(all_records, out_path)
     else:
         logger.warning("[跳过] 无有效数据，未生成输出文件")
 
     # Step 6：统计汇总
     sep = "─" * 50
-    logger.info(f"")
+    logger.info("")
     logger.info(sep)
     logger.info("📊 员工统计汇总")
     logger.info(sep)
@@ -573,18 +498,18 @@ def main():
         logger.info("  （无数据）")
 
     if skipped:
-        logger.info(f"")
+        logger.info("")
         logger.info(f"【无数据/跳过】共 {len(skipped)} 个文件：")
         for i, fname in enumerate(skipped, 1):
             logger.info(f"  {i:>3}. {fname}")
 
     if errored:
-        logger.info(f"")
+        logger.info("")
         logger.info(f"【异常错误】共 {len(errored)} 个文件：")
         for i, fname in enumerate(errored, 1):
             logger.error(f"  {i:>3}. {fname}")
 
-    logger.info(f"")
+    logger.info("")
     logger.info(sep)
     logger.info(
         f"合计：{len(all_records)} 行 / {len(all_staff)} 人 | "
