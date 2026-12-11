@@ -111,6 +111,7 @@ _TEXT_DATE_FMTS = [
     "%d/%m/%y",    # 06/04/26
     "%m/%d/%Y",    # 04/06/2026 美式
     "%Y-%m-%d",    # 2026-04-06 标准格式兜底
+    "%Y/%m/%d",
 ]
 
 def _parse_date(val) -> str | None:
